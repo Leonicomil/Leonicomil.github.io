@@ -1,0 +1,1007 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <title>Video Map</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"> <!-- Leaflet's styles: map, buttons, popups -->
+  <style>
+    body { margin: 0; font-family: sans-serif; } /* removes the browser's default page margin */
+    #map { height: 100vh; } /* Leaflet needs an explicit height or the map collapses to 0; 100vh = full window height */
+    #panel { position: absolute; top: 10px; right: 10px; z-index: 1000; background: white; padding: 10px 14px; border-radius: 6px; box-shadow: 0 1px 5px rgba(0,0,0,0.4); } /* floating white box over the map; z-index 1000 keeps it above Leaflet's own layers */
+    #yearSlider { width: 300px; } /* makes the slider wider */  
+    #results { margin-top: 8px; max-width: 300px; font-size: 14px; } /* the list of matching videos, same width as the slider */
+    .result { padding: 4px; border-radius: 4px; } /* spacing around each row in the results list */
+    .result:hover { background: #f0f0f0; } /* light grey background while the mouse is over a row */
+    #addBtn { position: absolute; top: 10px; left: 60px; z-index: 1000; padding: 8px 12px; cursor: pointer; } /* the "+ Add a video" button, placed to the right of Leaflet's zoom buttons */
+    #addPanel { display: none; position: absolute; top: 55px; left: 10px; z-index: 1000; width: 320px; max-height: calc(100vh - 80px); overflow-y: auto; background: white; padding: 10px 14px; border-radius: 6px; box-shadow: 0 1px 5px rgba(0,0,0,0.4); font-size: 14px; } /* the submission form: hidden until the button is clicked; scrolls if the screen is short */
+    #addPanel input[type=text], #addPanel input[type=url] { width: 100%; box-sizing: border-box; margin: 2px 0 8px; } /* text and link fields fill the form's width, with a little spacing */
+    .hint { font-size: 12px; color: #856404; background: #fff3cd; padding: 4px 6px; border-radius: 4px; margin-bottom: 8px; } /* amber note encouraging a sources link */
+    #formErrors { color: #b00020; font-size: 13px; margin-bottom: 6px; } /* validation messages in red */
+    .result { cursor: pointer; } /* the pointing-hand cursor on result rows hints that they're clickable */
+    body.public #addBtn, body.public #addPanel, body.public .editLink { display: none !important; } /* on the public site, the add-video and edit tools are hidden (add ?admin to the page address to see them) */
+  </style>
+</head>
+
+<body>
+  <div id="map"></div> <!-- empty box where Leaflet draws the map (found by its id, "map") -->
+  <div id="panel"> <!-- the floating control box -->
+      <input type="search" id="searchBox" placeholder="Search title, place or creator" style="width: 100%; box-sizing: border-box; margin-bottom: 4px;"> <!-- type here to search: it clears the date so you see all results; you can still type a date afterwards -->
+      <div id="searchInfo" style="font-size: 12px; color: #555;"></div> <!-- how many videos match -->
+      <div id="searchList" style="max-width: 300px; max-height: 180px; overflow-y: auto; font-size: 14px; margin-bottom: 6px;"></div> <!-- the matching videos appear here (it scrolls if there are many) -->
+      Year: <input type="number" id="yearInput" value="1800" placeholder="all" style="width: 80px;"> <!-- text box for typing an exact year; negative numbers mean BCE -->
+      Month: <input type="number" id="monthInput" min="1" max="12" placeholder="-" style="width: 45px;"> Day: <input type="number" id="dayInput" min="1" max="31" placeholder="-" style="width: 45px;"> <!-- optional: leave blank to search the whole year (a month alone searches the whole month) -->
+  <br>
+  <input type="range" id="yearSlider" min="-1000" max="2027" value="1800"> <!-- slider: first year, last year, starting point (now reaches into BCE and ends in 2027) -->
+  <div style="margin-top: 6px; font-size: 13px;"> <!-- the sources display option -->
+  <label style="font-size: 13px;"><input type="checkbox" id="oceanToggle" checked> Show ocean</label> <span id="oceanStatus" style="font-size: 12px; color: #555;"></span> <!-- unchecked = draw only the land part of each area, cut right at the coastline -->
+  <div style="margin-top: 6px; font-size: 13px;"> <!-- the sources display option -->
+    Videos without sources: <select id="sourcesMode"> <!-- a drop-down list -->
+      <option value="normal">shown normally</option> <!-- same blue as the rest -->
+      <option value="yellow">shown in yellow</option> <!-- drawn in yellow so they stand out -->
+      <option value="hide">hidden</option> <!-- left out of the map and the lists -->
+    </select>
+  </div>
+  <div id="results"></div> <!-- the matching videos get written in here -->
+</div>
+</div>
+
+<button id="addBtn">+ Add a video</button> <!-- opens the submission form -->
+
+<div id="addPanel"> <!-- the submission form, hidden until the button is clicked -->
+  <strong>Add a video</strong><br>
+  <div id="editBanner" style="display: none; margin: 4px 0 8px; padding: 6px; background: #e3f2fd; border-radius: 4px; font-size: 13px;"> <!-- appears when you're editing an existing video -->
+  <strong id="editBannerText"></strong><br> <!-- says which video is being edited -->
+  Press "Generate entry", then copy the result and use it to REPLACE the old entry in videos.json (find it by its "id").
+  </div>
+  Video link * <input type="url" id="fUrl" placeholder="https://youtu.be/..."> <!-- link to the ORIGINAL video (required) -->
+  <div id="urlStatus" style="font-size: 12px; color: #555; margin: -4px 0 8px;"></div> <!-- a small message about the link lookup appears here -->
+  Title * <input type="text" id="fTitle"> <!-- the video's title (required) -->
+  Creator / channel * <input type="text" id="fCreator" placeholder="Credit the original author"> <!-- credit to the author (required) -->
+  Sources document link <span style="color:#856404;">(recommended)</span> <input type="url" id="fSources" placeholder="https://docs.google.com/..."> <!-- optional, but strongly encouraged -->
+  <div class="hint">Videos with sources get a green "Sources" tag. Without one, a "No sources" warning is shown next to the video.</div> <!-- the nudge to add sources -->
+  <hr>
+  <strong>Place and time covered</strong><br>
+  Name of the place * <input type="text" id="fLabel" placeholder="e.g. Central Europe"> <!-- short name for the area -->
+  From * <input type="number" id="fStart" placeholder="year" style="width: 70px;"> <input type="number" id="fStartMonth" min="1" max="12" placeholder="month" style="width: 62px;"> <input type="number" id="fStartDay" min="1" max="31" placeholder="day" style="width: 52px;"><br> <!-- first date covered: year (required), month and day (optional); negative years = BCE -->
+  To * <input type="number" id="fEnd" placeholder="year" style="width: 70px;"> <input type="number" id="fEndMonth" min="1" max="12" placeholder="month" style="width: 62px;"> <input type="number" id="fEndDay" min="1" max="31" placeholder="day" style="width: 52px;"><br> <!-- last date covered, same rules -->
+  <div style="font-size: 12px; color: #555; margin: 4px 0 8px;">Only the year is required. Month and day are optional (negative years = BCE).</div> <!-- small reminder under the dates -->
+  Search for a place <input type="text" id="fSearch" placeholder="e.g. Uruguay, Texas, Hatay, Berlin"> <!-- NEW: type a place name to use its border as the area -->
+  <button id="searchBtn" type="button">Search</button> <!-- NEW: looks the place up -->
+  <div id="searchResults" style="margin: 6px 0;"></div> <!-- NEW: the matches appear here; click one to use its border -->
+  or draw it by hand:<br> <!-- NEW: label for the draw button below -->
+  <button id="drawBtn" type="button">Draw area on map</button> <span id="drawStatus">No area drawn yet</span><br><br> <!-- starts drawing mode; the span shows instructions and progress -->
+  <div id="formErrors"></div> <!-- validation messages appear here -->
+  <div id="pendingBox" style="display: none; margin: 4px 0 8px; padding: 6px; background: #fff3e0; border-radius: 4px;"> <!-- appears when a new selection is waiting (it's drawn in orange on the map) -->
+  New selection (orange). What should happen to it?<br>
+  <button id="addAreaBtn" type="button">+ Add to area</button> <button id="removeAreaBtn" type="button">- Remove from area</button> <button id="discardBtn" type="button">Discard</button> <!-- merge it into the area / cut it out of the area / forget it -->
+  </div>
+  <button id="clearAreaBtn" type="button">Clear area</button><br><br> <!-- throws away the whole area so you can start again -->
+  <button id="addCovBtn" type="button">+ Add this place and time to the video</button> <!-- saves the place, dates and area above into the list below, then clears them for the next one -->
+  <div id="savedHeader" style="display: none; margin-top: 6px;"><strong>Saved places and times</strong></div> <!-- title of the list; shown only when something is saved -->
+  <div id="savedList" style="margin: 4px 0 8px;"></div> <!-- the places and times already saved for this video -->
+  <button id="generateBtn" type="button">Generate entry</button> <button id="cancelBtn" type="button">Close</button> <!-- checks the form and builds the entry / closes the form -->
+  <textarea id="fOutput" readonly rows="8" style="display: none; width: 100%; box-sizing: border-box; margin-top: 8px;"></textarea> <!-- the finished entry appears here -->
+  <button id="copyBtn" type="button" style="display: none;">Copy</button> <!-- copies the entry to the clipboard -->
+</div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script> <!-- Leaflet's code; must load BEFORE our script, which uses the "L" object -->
+  <script src="https://unpkg.com/@turf/turf@6.5.0/turf.min.js"></script> <!-- Turf.js: geometry math, like "is this point inside this shape?" -->
+  <script>
+    const map = L.map('map').setView([48, 10], 4); // creates the map inside #map; setView([lat, lng], zoom) centers on Europe, zoom 4 = continent scale
+
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { // the map is a grid of small images ("tiles"); this is where they download from
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' // credit text shown in the corner, with the link OpenStreetMap asks for
+    }).addTo(map); // actually puts the tiles on our map
+    let allVideos = []; // will hold the list from videos.json once it loads
+    const coverageLayer = L.layerGroup().addTo(map); // a container for our shapes, so we can clear and redraw them all at once
+    const slider = document.getElementById('yearSlider'); // finds the slider element in the page
+    const yearInput = document.getElementById('yearInput'); // finds the year text box
+    let selectedYear = 1800; // selected year
+    let noDate = false; // true when the year box is empty: no date is selected, so every video is shown
+
+    function drawCoverages(year) { // draws the active areas for the chosen year
+    coverageLayer.clearLayers(); // removes whatever shapes were drawn before
+    const toDraw = []; // the shapes to draw: pairs of a video and one of its coverages
+    visibleVideos().forEach(video => { // for each video that should be visible...
+        activeCoverages(video).forEach(coverage => { // ...and for each of its coverages that should be shown at the selected date
+        if (timeGap(coverage).years === 0) toDraw.push({ video, coverage }); // only if its dates overlap the selected date
+        });
+    });
+    const n = toDraw.length; // how many shapes there are
+    const fill = noDate ? Math.min(0.2, 8 / n) : 0.2; // fill opacity: the usual 0.2, except in "all dates" mode, where it drops as more shapes overlap (about 0.045 for 176 shapes)
+    const line = noDate ? Math.min(1, 60 / n) : 1; // outline opacity: fully solid, except in "all dates" mode with more than 60 shapes, where it gets fainter
+    toDraw.forEach(({ video, coverage }) => { // draws each one
+        L.geoJSON(shapeOf(coverage), { style: { color: colorFor(video), weight: (noDate && n > 60) ? 1 : 2, opacity: line, fillOpacity: fill }, interactive: false }).addTo(coverageLayer); // thinner and fainter when there are many; interactive:false lets clicks pass through to the map
+    });
+    renderSearchList(); // keeps the search list in sync with the map
+    }
+
+    fetch('videos.json') // loads the file, as before
+    .then(response => response.json()) // converts the text into JavaScript objects
+    .then(videos => { // runs once the data is ready
+        allVideos = videos; // saves the list so drawCoverages can use it
+        drawCoverages(selectedYear); // draws the areas for the starting year
+    });
+
+    function setYear(year) { // applies a new year everywhere at once
+        noDate = false; // a year is selected, so "all dates" mode is off
+        selectedYear = year; // remember it; every other function reads this variable
+        updateSelectedDate(); // recomputes the selected period for the new year
+        slider.value = year; // moves the slider handle (it just stops at its edge if the year is outside the slider's range)
+        drawCoverages(year); // redraws the shapes active in that year
+        showResults(); // refreshes the results list
+    }
+
+    slider.addEventListener('input', () => { // runs while the slider is being dragged
+        yearInput.value = slider.value; // copies the slider's year into the text box
+        setYear(Number(slider.value)); // applies it
+    });
+
+    yearInput.addEventListener('input', () => { // runs on every keystroke in the text box
+        if (yearInput.value === '' && !yearInput.validity.badInput) { setNoDate(); return; } // really empty (not just a half-typed "-"): no date, so every video is shown
+        const year = parseInt(yearInput.value); // text to whole number; NaN (not a number) when the box is empty or holds just "-"
+        if (Number.isNaN(year)) return; // half-typed input like "-": wait for more
+        setYear(year); // applies the typed year
+    });
+
+    yearInput.addEventListener('change', () => { // runs when you press Enter or click away from the box
+        if (yearInput.value === '' && !yearInput.validity.badInput) { setNoDate(); return; } // an empty box stays empty: all dates
+        let year = parseInt(yearInput.value); // reads what was typed
+        if (Number.isNaN(year)) year = selectedYear; // empty or invalid: go back to the last valid year
+        year = Math.max(Number(slider.min), Math.min(Number(slider.max), year)); // keeps the year between the slider's min and max
+        yearInput.value = year; // writes the cleaned-up year back into the box
+        if (year !== selectedYear) setYear(year); // only redraws if the year changed (clamping); typing already applied it, and a redraw here would swallow your next click
+    });
+
+    let clickedPoint = null; // will hold the last clicked spot as {lat, lng}
+    let clickMarker = null; // the pin drawn on the map at that spot
+
+    const KM_PER_YEAR = 100; // exchange rate: how many km of distance count the same as 1 year of time gap (the number to tune later)
+
+    function gapsFor(coverage, year, point) { // measures how far one coverage is from the clicked spot, in space and in time
+        const { years, direction } = timeGap(coverage); // years between the selected date and this coverage (0 = overlapping), and whether it's "earlier" or "later"
+
+        let km = 0; // kilometers between the clicked point and the area (0 = the point is inside)
+
+        if (!turf.booleanPointInPolygon(point, shapeOf(coverage))) { // only measure when the point is outside the area
+            const outlines = turf.flatten(turf.polygonToLine(shapeOf(coverage))); // turns the area into its outline(s); flatten splits complex shapes (islands, holes) into simple lines
+            km = Math.min(...outlines.features.map(line => turf.pointToLineDistance(point, line, { units: 'kilometers' }))); // measures the distance to each outline and keeps the shortest
+        }
+        return { km, years, direction, score: km + years * KM_PER_YEAR }; // score merges both gaps into one number (lower = closer)
+    }
+
+    function findNearest(year, point) { // returns the closest videos when there's no exact match
+        const ranked = visibleVideos().map(video => { // makes a new list with one entry per video
+            const pool = activeCoverages(video); // if some coverage is active at the selected date, only the prioritized one counts
+            const gaps = (pool.length ? pool : video.coverages).map(c => gapsFor(c, year, point)); // measures the candidate coverages of this video
+            gaps.sort((a, b) => a.score - b.score); // sorts them so the closest coverage comes first
+            return { video, ...gaps[0] }; // keeps the video plus the numbers of its closest coverage ("..." copies km, years, direction, score)
+        });
+        ranked.sort((a, b) => a.score - b.score); // sorts the videos from closest to farthest
+        return ranked.slice(0, 5); // keeps only the 5 closest
+    }
+
+    function describeGap(r) { // turns the numbers into text such as "same place · 12 years earlier"
+        const place = r.km === 0 ? 'same place' : Math.round(r.km) + ' km away'; // inside the area, or the distance to its edge
+        const time = r.years === 0 ? 'same time' : describeSpan(r.years) + ' ' + r.direction; // overlapping dates, or how far apart they are, in days, months or years
+        return place + ' · ' + time; // joins both parts into one label
+    }
+
+    function sourcesTag(video) { // returns a small colored tag showing whether a video has a sources document
+        if (video.sources_url) { // the video has a sources link
+            return ' <a href="' + video.sources_url + '" target="_blank" style="background:#d4edda;color:#155724;padding:1px 6px;border-radius:8px;font-size:12px;text-decoration:none;">Sources</a>'; // green tag that opens the document in a new tab
+        }
+        return ' <span style="background:#fff3cd;color:#856404;padding:1px 6px;border-radius:8px;font-size:12px;">No sources</span>'; // amber warning tag when sources_url is null
+    }
+
+    const highlightLayer = L.featureGroup().addTo(map); // separate container for the hover highlight, so it can be cleared without touching the red shapes
+    const resultsBox = document.getElementById('results'); // the results list in the panel
+
+    function highlightVideo(videoId) { // draws the area of one video on the map (videoId arrives as text)
+        highlightLayer.clearLayers(); // removes any previous highlight first
+        const video = allVideos.find(v => String(v.id) === videoId); // finds the video by id; String() because ids in the file are numbers but videoId is text
+        if (!video || !clickedPoint) return; // nothing to highlight, stop
+        const point = turf.point([clickedPoint.lng, clickedPoint.lat]); // the clicked spot as a Turf point ([lng, lat])
+        let areas = activeCoverages(video); // the coverage to show at the selected date (if several overlap it, only the one that starts latest)
+        let dashed = false; // solid outline when the area is active in the selected year
+
+        if (areas.length === 0) { // none are active, so this is a "nearest" result
+            const closest = video.coverages.map(c => ({ c, score: gapsFor(c, selectedYear, point).score })) // pairs each coverage with its closeness score
+            .sort((a, b) => a.score - b.score)[0]; // sorts by score and takes the closest one
+            areas = [closest.c]; // highlights just that coverage
+            dashed = true; // dashed outline means "this is from another time"
+        }
+        areas.forEach(c => { // draws each area to highlight
+            L.geoJSON(shapeOf(c), { style: { color: '#ff8c00', weight: 4, fillOpacity: 0.25, dashArray: dashed ? '8' : null }, interactive: false }) // thick orange shape, dashed only for nearest results; interactive:false lets clicks pass through to the map
+            .addTo(highlightLayer); // adds it to the highlight container
+        });
+    }
+
+    resultsBox.addEventListener('mouseover', e => { // fires when the mouse moves over anything inside the results list
+        const row = e.target.closest('.result'); // finds the result row under the mouse (null if over empty space)
+        if (row) highlightVideo(row.dataset.videoId); // dataset.videoId reads the row's data-video-id attribute
+    });
+
+    resultsBox.addEventListener('mouseleave', () => { // fires when the mouse leaves the whole results list
+        highlightLayer.clearLayers(); // removes the highlight
+    });
+
+    function showResults() { // lists the videos whose coverage contains the clicked point in the selected year
+        highlightLayer.clearLayers(); // clears any highlight when the list is rebuilt (new click or new year)
+        const box = document.getElementById('results'); // finds the results area in the panel
+        if (!clickedPoint) { box.innerHTML = 'Click the map to search.'; return; } // nothing clicked yet: show a hint and stop
+        const year = selectedLabel; // the selected date as text (like "1939" or "1939-9-1"), used in the "No exact match" message
+        const point = turf.point([clickedPoint.lng, clickedPoint.lat]); // Turf wants points as [lng, lat], the GeoJSON order
+        const matches = []; // will collect the matching videos
+        visibleVideos().forEach(video => { // for each video...
+            const hit = activeCoverages(video).some(coverage => { // ...is there at least one coverage ("some" = any of them) that...
+            const inTime = timeGap(coverage).years === 0; // ...overlaps the selected date...
+            return inTime && turf.booleanPointInPolygon(point, shapeOf(coverage)); // ...and also contains the clicked point?
+            });
+            if (hit) matches.push(video); // if yes, add the video to the results
+        });
+        if (matches.length === 0) { // no exact match: show the nearest videos instead
+        box.innerHTML = '<em>No exact match for ' + year + '. Closest videos:</em>' + findNearest(year, point).map(r => // builds one entry per nearby video
+            '<div class="result" data-video-id="' + r.video.id + '"><a href="' + r.video.url + '" target="_blank">' + r.video.title + '</a> by ' + r.video.creator + sourcesBadge(r.video) + '<br><small>' + describeGap(r) + '</small></div>' // same row, now tagged with its video id
+        ).join(''); // glues the entries together and writes them into the box
+        return; // stops here so the exact-match code below doesn't run
+        }
+        box.innerHTML = matches.map(v => // builds one line of HTML per matching video
+            '<div class="result" data-video-id="' + v.id + '"><a href="' + v.url + '" target="_blank">' + v.title + '</a> by ' + v.creator + sourcesBadge(v) + '</div>' // same row, now tagged with its video id so hovering knows which video it is
+        ).join(''); // glues all the lines together and writes them into the box
+    }
+
+    const addPanel = document.getElementById('addPanel'); // the form box
+    let drawing = false; // true while the user is placing the two corners of the area
+    let corner1 = null; // the first corner clicked (null until then)
+    let drawnArea = null; // the finished area as a GeoJSON polygon (null until drawn)
+    const previewLayer = L.layerGroup().addTo(map); // container for the green rectangle shown while drawing
+
+    function isHttpUrl(text) { // true only for real web links (blocks things like "javascript:...")
+    try { const u = new URL(text); return u.protocol === 'http:' || u.protocol === 'https:'; } // new URL() throws an error if the text isn't a valid link
+    catch (err) { return false; } // not a valid link at all
+    }
+
+    document.getElementById('addBtn').addEventListener('click', () => { addPanel.style.display = 'block'; }); // shows the form
+
+    document.getElementById('cancelBtn').addEventListener('click', () => { // closes the form
+    addPanel.style.display = 'none'; // hides it
+    drawing = false; // turns drawing mode off if it was on
+    corner1 = null; // forgets a half-finished rectangle
+    drawnArea = null; // forgets any drawn area
+    previewLayer.clearLayers(); // removes the green rectangle
+    map.getContainer().style.cursor = ''; // restores the normal mouse cursor
+    document.getElementById('drawStatus').textContent = 'No area drawn yet'; // resets the status text
+    });
+
+    const cornerLayer = L.layerGroup().addTo(map); // container for the dot that marks the first corner while drawing
+
+    document.getElementById('drawBtn').addEventListener('click', () => { // starts drawing a rectangle selection
+    drawing = true; // from now on, map clicks place corners instead of searching
+    corner1 = null; // forgets any earlier first corner
+    cornerLayer.clearLayers(); // removes any leftover corner dot
+    map.getContainer().style.cursor = 'crosshair'; // crosshair cursor shows we're in drawing mode
+    document.getElementById('drawStatus').textContent = 'Click the first corner on the map'; // tells the user what to do (the area itself is NOT cleared any more)
+    });
+
+    function handleDrawClick(latlng) { // called by the map's click handler while drawing mode is on
+    const p = map.wrapLatLng(latlng); // keeps longitude between -180 and 180 even if the map was panned around the world
+    if (!corner1) { // this is the first click
+        corner1 = p; // remembers the first corner
+        L.circleMarker(p, { radius: 5, color: '#ff8c00' }).addTo(cornerLayer); // small orange dot where it was clicked
+        document.getElementById('drawStatus').textContent = 'Now click the opposite corner'; // next instruction
+        return; // waits for the second click
+    }
+    const west = Math.min(corner1.lng, p.lng); // left edge = the smaller longitude
+    const east = Math.max(corner1.lng, p.lng); // right edge = the larger longitude
+    const south = Math.min(corner1.lat, p.lat); // bottom edge = the smaller latitude
+    const north = Math.max(corner1.lat, p.lat); // top edge = the larger latitude
+    if (east - west < 0.01 || north - south < 0.01) { // the two clicks were (almost) on the same spot or line
+        cornerLayer.clearLayers(); // removes the first-corner dot
+        corner1 = null; // forgets the first corner
+        document.getElementById('drawStatus').textContent = 'That rectangle is too small. Click the first corner again.'; // explains what happened (we stay in drawing mode)
+        return; // stops here
+    }
+    const r = n => Math.round(n * 100) / 100; // rounds to 2 decimals (about 1 km) to keep the data short
+    const rectangle = { type: 'Polygon', coordinates: [[[r(west), r(north)], [r(east), r(north)], [r(east), r(south)], [r(west), r(south)], [r(west), r(north)]]] }; // the rectangle as a GeoJSON polygon: [lng, lat] pairs, and the last point repeats the first to close the shape
+    cornerLayer.clearLayers(); // removes the first-corner dot
+    drawing = false; // drawing is finished
+    corner1 = null; // resets for next time
+    map.getContainer().style.cursor = ''; // normal cursor again
+    offerSelection(rectangle, '', false); // hands the rectangle to the add/remove logic (no name, and it didn't come from a place search)
+    showArea(); // refreshes the status text (it also redraws the area, which is harmless)
+    }
+
+    document.getElementById('cancelBtn').addEventListener('click', () => cornerLayer.clearLayers()); // closing the form also removes a leftover corner dot
+
+    document.getElementById('generateBtn').addEventListener('click', () => { // checks the form and builds the entry
+    const url = document.getElementById('fUrl').value.trim(); // video link; .trim() removes accidental spaces at the ends
+    const title = document.getElementById('fTitle').value.trim(); // video title
+    const creator = document.getElementById('fCreator').value.trim(); // credit to the author
+    const sources = document.getElementById('fSources').value.trim(); // sources link (may be empty)
+
+    const errors = []; // collects every problem so they can all be shown at once
+    if (!isHttpUrl(url)) errors.push('Video link must be a full web link starting with http:// or https://'); // missing or invalid link
+    else if (allVideos.some(v => v.url === url && String(v.id) !== String(editingId))) errors.push('This video is already in the database.'); // duplicate check (the video being edited doesn't count as a duplicate of itself)
+    if (!title) errors.push('Title is required.'); // empty title
+    if (!creator) errors.push('Creator / channel is required: please credit the original author.'); // credit is mandatory
+    if (sources && !isHttpUrl(sources)) errors.push('Sources link must start with http:// or https://'); // only checked if something was typed
+    const coverages = savedCoverages.slice(); // starts from the places/times already saved to the list (slice makes a copy)
+    if (editorHasContent() || coverages.length === 0) { // the editor is filled in (or nothing was saved at all), so it must be valid, and it's included too
+        const result = readEditorCoverage(); // checks the editor's place, dates and area
+        if (result.coverage) coverages.push(result.coverage); // valid: adds it to the list
+        else errors.push(...result.errors); // invalid: adds its problems to the error list
+    }
+
+    document.getElementById('formErrors').innerHTML = errors.join('<br>'); // shows the problems one per line (these messages are ours, so innerHTML is safe here)
+    if (errors.length > 0) return; // stops if anything is wrong
+
+    if (!sources && !confirm('No sources link added. The video will be shown with a "No sources" warning. Submit anyway?')) return; // asks for confirmation when sources are missing; stops if the user clicks Cancel
+
+    const nextId = Math.max(0, ...allVideos.map(v => Number(v.id))) + 1; // new id = highest existing id + 1
+    const entry = { // the new video, in the same shape as videos.json
+        id: editingId !== null ? editingId : nextId, // keeps the same id when editing; a new video gets the next free one
+        title: title, // video title
+        url: url, // link to the original video
+        creator: creator, // credit
+        sources_url: sources || null, // the link, or null when empty (|| picks the second value when the first is empty)
+        coverages: coverages.sort((a, b) => parseDate(a.start, false) - parseDate(b.start, false)) // all the saved places/times (plus the one in the editor), sorted by start date
+    };
+    const out = document.getElementById('fOutput'); // the text box for the result
+    out.value = formatEntry(entry); // converts the object to formatted JSON text (2 = indentation)
+    out.style.display = 'block'; // shows the text box
+    document.getElementById('copyBtn').style.display = 'inline'; // shows the Copy button
+    });
+
+    document.getElementById('copyBtn').addEventListener('click', () => { // copies the entry
+    navigator.clipboard.writeText(document.getElementById('fOutput').value); // puts the text on the clipboard
+    const btn = document.getElementById('copyBtn'); // the button itself
+    btn.textContent = 'Copied!'; // quick feedback
+    setTimeout(() => { btn.textContent = 'Copy'; }, 1500); // restores the label after 1.5 seconds
+    });
+
+    map.on('click', e => { // runs whenever the map is clicked; e.latlng is the clicked position
+        clickedPoint = e.latlng; // remember the spot
+        if (clickMarker) map.removeLayer(clickMarker); // remove the previous pin, if there is one
+        clickMarker = L.marker(e.latlng).addTo(map); // drop a new pin
+        showResults(); // update the list
+        if (drawing) { handleDrawClick(e.latlng); return; } // while the form is in drawing mode, clicks place area corners instead of searching
+    });
+
+    async function searchPlace() { // looks up a place name and lists the matches ("async" lets us use "await" to wait for the internet's reply)
+    const query = document.getElementById('fSearch').value.trim(); // what the user typed
+    const box = document.getElementById('searchResults'); // where the matches will be listed
+    if (!query) { box.textContent = 'Type a place name first.'; return; } // nothing typed: show a hint and stop
+    box.textContent = 'Searching...'; // feedback while waiting
+    try { // "try" catches errors (no internet, server down) instead of crashing the page
+        const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&polygon_geojson=1&polygon_threshold=0.01&limit=8&accept-language=en&q=' + encodeURIComponent(query); // OpenStreetMap's place search: polygon_geojson=1 asks for the border shape, polygon_threshold=0.01 simplifies it (about 1 km detail), accept-language=en gives English names, and encodeURIComponent makes the text safe inside a link
+        const response = await fetch(url); // waits for the server's reply
+        const results = await response.json(); // waits for the reply to be converted into a list of objects
+        const areas = results.filter(r => r.geojson && (r.geojson.type === 'Polygon' || r.geojson.type === 'MultiPolygon')); // keeps only results that have a border shape (drops plain points, like small villages)
+        if (areas.length === 0) { box.textContent = 'No area found. Try another spelling, or draw it by hand.'; return; } // nothing usable
+        box.textContent = ''; // clears the "Searching..." text
+        areas.slice(0, 5).forEach(r => { // for each of the first 5 matches...
+        const row = document.createElement('div'); // creates a row
+        const link = document.createElement('a'); // creates a clickable link
+        link.href = '#'; // makes it look and act like a link
+        link.textContent = r.display_name + ' (' + (r.addresstype || r.type) + ')'; // full name plus the kind of place (country, state, city...); textContent writes plain text, so it's safe
+        link.addEventListener('click', e => { e.preventDefault(); useSearchResult(r); }); // on click: stops the link from jumping to "#", then uses this match
+        row.appendChild(link); // puts the link in the row
+        box.appendChild(row); // puts the row in the list
+        });
+    } catch (err) { // runs if anything above failed
+        box.textContent = 'Search failed. Check your connection and try again.'; // message for the user
+        console.error(err); // details for the F12 console
+    }
+    }
+
+    document.getElementById('searchBtn').addEventListener('click', searchPlace); // runs the search when the Search button is clicked
+    document.getElementById('fSearch').addEventListener('keydown', e => { if (e.key === 'Enter') searchPlace(); }); // also runs it when Enter is pressed inside the search box
+
+    let lastLookedUp = ''; // the last link we asked about, so the same link isn't looked up twice
+    let lastAuto = { title: '', creator: '' }; // the values we filled in automatically (so a new link can replace them, but never text the user typed)
+
+    async function fetchVideoInfo(videoUrl) { // asks public "oEmbed" services for the video's title and channel; returns null if none answers
+    const services = [ // tried in order; the first one that answers wins
+        'https://www.youtube.com/oembed?format=json&url=', // YouTube's own service
+        'https://noembed.com/embed?url=' // a free backup service that also understands Vimeo and others
+    ];
+    for (const base of services) { // tries each service in turn
+        try { // "try" catches errors (blocked, offline) so the loop can move on
+        const response = await fetch(base + encodeURIComponent(videoUrl)); // asks the service (encodeURIComponent makes the link safe to put inside another link)
+        if (!response.ok) continue; // the service said "no" (for example, video not found): try the next one
+        const data = await response.json(); // converts the reply into an object
+        if (data.title) return { title: data.title, creator: data.author_name || '' }; // success: the title plus the channel name (empty text if missing)
+        } catch (err) { console.warn('Lookup failed on', base, err); } // that service failed: note it in the F12 console and move on
+    }
+    return null; // none of the services could read this link
+    }
+
+    async function lookupLink() { // fills in the title and creator boxes from the link
+    const url = document.getElementById('fUrl').value.trim(); // the pasted link
+    const status = document.getElementById('urlStatus'); // the small message under the link box
+    if (!isHttpUrl(url) || url === lastLookedUp) return; // ignores empty or invalid links, and links we already looked up
+    lastLookedUp = url; // remembers this link
+    status.textContent = 'Looking up the video...'; // feedback while waiting
+    const info = await fetchVideoInfo(url); // waits for the answer (null if nothing worked)
+    if (!info) { // nothing could read the link
+        lastLookedUp = ''; // allows trying again with the same link
+        status.textContent = 'Could not read this link. Please fill in the title and creator by hand.'; // fallback message
+        return; // stops here
+    }
+    const titleBox = document.getElementById('fTitle'); // the title field
+    const creatorBox = document.getElementById('fCreator'); // the creator field
+    if (titleBox.value.trim() === '' || titleBox.value === lastAuto.title) titleBox.value = info.title; // fills the title if it's empty or still holds an earlier automatic value, so typed text is never overwritten
+    if (creatorBox.value.trim() === '' || creatorBox.value === lastAuto.creator) creatorBox.value = info.creator; // same rule for the creator
+    lastAuto = { title: info.title, creator: info.creator }; // remembers what we filled in
+    status.textContent = 'Filled in from the link. Check that the creator is the original author, not a repost.'; // reminder, since credit matters
+    }
+
+    document.getElementById('fUrl').addEventListener('change', lookupLink); // runs when you click away from the link box or press Enter
+    document.getElementById('fUrl').addEventListener('paste', () => { setTimeout(lookupLink, 0); }); // also runs right after pasting (setTimeout waits one moment so the pasted text is already in the box)
+
+    resultsBox.addEventListener('click', e => { // runs when something inside the results list is clicked
+    if (e.target.closest('a')) return; // clicks on a link (the video title or the "Sources" tag) just open the link, so we do nothing
+    const row = e.target.closest('.result'); // finds the result row that was clicked (null if it was empty space)
+    if (!row) return; // nothing to zoom to
+    highlightVideo(row.dataset.videoId); // makes sure the video's area is drawn in the highlight layer (touch screens have no hover)
+    if (highlightLayer.getLayers().length === 0) return; // nothing was drawn, so there's nothing to zoom to
+    map.fitBounds(highlightLayer.getBounds(), { paddingTopLeft: [60, 30], paddingBottomRight: [360, 30] }); // zooms and pans so the whole area is visible, leaving room for the zoom buttons on the left and the results panel on the right
+    });
+
+    const CUM_DAYS = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]; // days that have passed before each month starts (leap days are ignored, so it's off by at most a day)
+    const MONTH_DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]; // days in each month (leap days ignored)
+
+    function parseDate(text, isEnd) { // converts "1939", "1939-09" or "1939-09-02" (negative years too, like "-500") into one number: the year plus the fraction of the year that has passed
+    const m = /^(-?\d+)(?:-(\d{1,2}))?(?:-(\d{1,2}))?$/.exec(String(text).trim()); // splits the text into year, optional month and optional day (the "-?" lets the year be negative)
+    if (!m) return NaN; // the text isn't a valid date
+    const year = parseInt(m[1]); // the year part
+    const month = m[2] ? parseInt(m[2]) : (isEnd ? 12 : 1); // a missing month means January for a start date and December for an end date
+    const day = m[3] ? parseInt(m[3]) : (isEnd ? MONTH_DAYS[month - 1] : 1); // a missing day means the 1st for a start date and the last day of the month for an end date
+    return year + (CUM_DAYS[month - 1] + day - 1) / 365; // the year plus how far through it we are (NaN if the month was invalid)
+    }
+
+    let selFrom = 0; // start of the selected period, as one of those numbers
+    let selTo = 0; // end of the selected period
+
+    const monthInput = document.getElementById('monthInput'); // the month box (blank = whole year)
+    const dayInput = document.getElementById('dayInput'); // the day box (blank = whole month)
+    let selectedLabel = '1800'; // the selected date as text, used in messages like "No exact match for 1939-9"
+
+    function updateSelectedDate() { // recomputes the selected period from the year, month and day boxes
+    if (noDate) { selFrom = -Infinity; selTo = Infinity; selectedLabel = 'any date'; return; } // no date: the selected period covers all of time, so every coverage overlaps it
+    const month = parseInt(monthInput.value); // month number (NaN if blank)
+    const day = parseInt(dayInput.value); // day number (NaN if blank)
+    let text = String(selectedYear); // starts with just the year
+    if (!Number.isNaN(month)) { // a month was entered
+        text += '-' + month; // adds the month, like "1939-9"
+        if (!Number.isNaN(day)) text += '-' + day; // adds the day too, but only when there is a month: "1939-9-1"
+    }
+    selFrom = parseDate(text, false); // start of the selected period
+    selTo = parseDate(text, true); // end of the selected period
+    if (Number.isNaN(selFrom) || Number.isNaN(selTo)) { // something invalid, like month 13
+        text = String(selectedYear); // falls back to the whole year
+        selFrom = parseDate(text, false); // 1 January
+        selTo = parseDate(text, true); // 31 December
+    }
+    selectedLabel = text; // remembers the text for messages
+    }
+
+    monthInput.addEventListener('input', () => { if (!noDate) setYear(selectedYear); }); // when the month changes, recompute and redraw everything (ignored while no year is selected)
+    dayInput.addEventListener('input', () => { if (!noDate) setYear(selectedYear); }); // same for the day
+
+    function timeGap(coverage) { // compares a coverage's dates with the selected period; returns how many years apart they are (0 = they overlap) and in which direction
+    const covFrom = parseDate(coverage.start, false); // the coverage's first moment
+    const covTo = parseDate(coverage.end, true); // the coverage's last moment
+    if (selTo < covFrom) return { years: covFrom - selTo, direction: 'later' }; // the coverage starts after the selected period
+    if (selFrom > covTo) return { years: selFrom - covTo, direction: 'earlier' }; // the coverage ended before the selected period
+    return { years: 0, direction: '' }; // the periods overlap
+    }
+
+    function describeSpan(years) { // turns a gap in years into friendly text: days, months or years
+    const plural = (n, word) => n + ' ' + word + (n === 1 ? '' : 's'); // adds an "s" unless the number is 1
+    if (years < 1 / 12) return plural(Math.max(1, Math.round(years * 365)), 'day'); // under a month: show days (at least 1)
+    if (years < 1) return plural(Math.round(years * 12), 'month'); // under a year: show months
+    return plural(Math.round(years), 'year'); // a year or more: show years
+    }
+
+    function readDate(prefix) { // reads the year, month and day boxes for "fStart" or "fEnd" and returns { text, error }; text looks like "1939", "1939-09" or "1939-09-01"
+    const year = parseInt(document.getElementById(prefix).value); // the year box has the prefix itself as its id
+    const month = parseInt(document.getElementById(prefix + 'Month').value); // the month box (NaN if blank)
+    const day = parseInt(document.getElementById(prefix + 'Day').value); // the day box (NaN if blank)
+    if (Number.isNaN(year)) return { text: '', error: 'the year is required' }; // the year can't be skipped
+    if (Number.isNaN(month)) { // no month entered
+        if (!Number.isNaN(day)) return { text: '', error: 'a day needs a month' }; // a day alone makes no sense
+        return { text: String(year), error: '' }; // just the year, which is fine
+    }
+    if (month < 1 || month > 12) return { text: '', error: 'the month must be between 1 and 12' }; // invalid month
+    let text = year + '-' + String(month).padStart(2, '0'); // year and month; padStart adds a leading zero: 9 becomes "09"
+    if (!Number.isNaN(day)) { // a day was entered
+        const maxDay = month === 2 ? 29 : MONTH_DAYS[month - 1]; // days in that month (February allows 29 so leap years work)
+        if (day < 1 || day > maxDay) return { text: '', error: 'the day must be between 1 and ' + maxDay }; // invalid day
+        text += '-' + String(day).padStart(2, '0'); // adds the day, with a leading zero
+    }
+    return { text: text, error: '' }; // a valid date as text
+    }
+
+    let pending = null; // the new selection waiting for "add" or "remove" (null = none)
+    let pendingName = ''; // the pending selection's name, if it came from a place search
+    let pendingFromPlace = false; // true if the pending selection came from a place search (those need extra cleanup when removed)
+    let areaName = ''; // a name for the whole area so far, like "Czechia + Slovakia"
+    let autoLabel = ''; // the last name we typed into the "Name of the place" box automatically
+    const pendingLayer = L.layerGroup().addTo(map); // container for the orange outline of the pending selection
+
+    function showArea() { // redraws the current area in green and updates the status text
+    previewLayer.clearLayers(); // removes the old drawing
+    if (drawnArea) L.geoJSON(drawnArea, { style: { color: 'green', weight: 2, dashArray: '5' }, interactive: false }).addTo(previewLayer); // draws the area as a dashed green outline
+    document.getElementById('drawStatus').textContent = drawnArea ? 'Area: ' + (areaName || 'custom area') + ' ✓' : 'No area drawn yet'; // status text next to the Draw button
+    }
+
+    function updateLabel() { // keeps the "Name of the place" box in sync with the area's name, without overwriting text you typed
+    const box = document.getElementById('fLabel'); // the name box
+    if (areaName && (box.value.trim() === '' || box.value === autoLabel)) box.value = areaName; // fills it if it's empty or still holds our earlier automatic text
+    autoLabel = areaName; // remembers what we wrote
+    }
+
+    function fitToShapes() { // zooms the map so the area and the pending selection are both visible
+    let bounds = null; // will grow to contain everything
+    [drawnArea, pending].forEach(g => { // for the area and the pending selection (either may be null)
+        if (!g) return; // skips a missing one
+        const b = L.geoJSON(g).getBounds(); // bounding box of this shape (the temporary layer is never added to the map)
+        bounds = bounds ? bounds.extend(b) : b; // grows the overall box
+    });
+    if (bounds) map.fitBounds(bounds, { paddingTopLeft: [360, 30], paddingBottomRight: [360, 30] }); // zooms, leaving room for the form (left) and the results panel (right)
+    }
+
+    function offerSelection(geometry, name, fromPlace) { // receives a new selection (from a place search or from drawing)
+    if (!drawnArea) { // no area yet: the first selection becomes the area right away
+        drawnArea = geometry; // sets the area
+        areaName = name || ''; // and its name
+        showArea(); // draws it in green
+        updateLabel(); // fills in the place-name box
+    } else { // an area already exists: the new selection waits for a decision
+        pending = geometry; // remembers it
+        pendingName = name || ''; // and its name
+        pendingFromPlace = !!fromPlace; // the "!!" turns the value into a real true/false
+        pendingLayer.clearLayers(); // removes any earlier orange outline
+        L.geoJSON(pending, { style: { color: '#ff8c00', weight: 3, fillOpacity: 0.3 }, interactive: false }).addTo(pendingLayer); // draws the pending selection in orange
+        document.getElementById('pendingBox').style.display = 'block'; // shows the Add / Remove / Discard box
+    }
+    fitToShapes(); // zooms so everything is visible
+    }
+
+    function useSearchResult(r) { // turns the chosen place into a selection (new version)
+    const geometry = turf.truncate(r.geojson, { precision: 3 }); // the border with coordinates rounded to 3 decimals (about 100 m) to keep the data small
+    const name = r.name || r.display_name.split(',')[0]; // short name: the place's own name, or the first part of the long name
+    document.getElementById('searchResults').textContent = ''; // clears the list of matches
+    document.getElementById('fSearch').value = ''; // clears the search box for the next search
+    offerSelection(geometry, name, true); // hands the shape to the add/remove logic (true = it came from a place search)
+    }
+
+    function cleanGeometry(geometry, dropSmallPieces) { // tidies a shape after union/difference: removes tiny holes (and optionally tiny pieces), which are leftovers from simplified borders
+    const polys = geometry.type === 'MultiPolygon' ? geometry.coordinates : [geometry.coordinates]; // the list of pieces (each piece is a list of rings: the outline first, then holes)
+    const cleaned = polys.map(rings => [rings[0], ...rings.slice(1).filter(hole => turf.area(turf.polygon([hole])) / 1e6 >= 20)]) // keeps each outline and only the holes of 20 km² or more (turf.area gives m², dividing by 1e6 gives km²)
+        .filter(rings => !dropSmallPieces || turf.area(turf.polygon([rings[0]])) / 1e6 >= 5); // optionally drops pieces smaller than 5 km²
+    if (cleaned.length === 0) return null; // nothing left
+    return cleaned.length === 1 ? { type: 'Polygon', coordinates: cleaned[0] } : { type: 'MultiPolygon', coordinates: cleaned }; // one piece = Polygon, several = MultiPolygon
+    }
+
+    function discardPending() { // forgets the pending selection
+    pending = null; // no pending selection
+    pendingLayer.clearLayers(); // removes the orange outline
+    document.getElementById('pendingBox').style.display = 'none'; // hides the Add / Remove / Discard box
+    }
+
+    function applyPending(mode) { // merges ('add') or cuts out ('remove') the pending selection
+    if (!pending) return; // nothing waiting
+    const errorBox = document.getElementById('formErrors'); // where problems are shown
+    try { // shape math can fail on odd shapes, so errors are caught
+        let result; // will hold the new area
+        if (mode === 'add') { // union
+        const merged = turf.union(turf.feature(drawnArea), turf.feature(pending)); // joins the two shapes into one
+        result = merged ? cleanGeometry(merged.geometry, false) : drawnArea; // removes tiny holes along shared borders (small pieces are kept: you may want a small place)
+        areaName = pendingName ? (areaName ? areaName + ' + ' + pendingName : pendingName) : areaName; // builds a name like "Czechia + Slovakia"
+        } else { // remove
+        let cutter = turf.feature(pending); // the shape to cut out
+        if (pendingFromPlace) { // borders from the search are simplified separately for each place, so they don't line up exactly
+            try { cutter = turf.buffer(cutter, 2, { units: 'kilometers' }); } catch (err) { console.warn('Buffer failed, using the plain shape', err); } // widens the cutter by 2 km so no thin leftover strips remain (if that fails, the plain shape is used)
+        }
+        const cut = turf.difference(turf.feature(drawnArea), cutter); // subtracts it from the area (null if nothing is left)
+        result = cut ? cleanGeometry(cut.geometry, true) : null; // also drops tiny leftover pieces
+        if (!result) { errorBox.textContent = 'That would remove the whole area, so nothing was changed.'; return; } // refuses to leave an empty area
+        areaName = pendingName && areaName ? areaName + ' (without ' + pendingName + ')' : areaName; // builds a name like "Norway (without Svalbard)"
+        }
+        drawnArea = result; // the new area
+        errorBox.textContent = ''; // clears old messages
+    } catch (err) { // something went wrong in the shape math
+        console.error(err); // details for the F12 console
+        errorBox.textContent = 'Could not combine those shapes. Try a different selection.'; // message for the user
+        return; // leaves everything as it was
+    }
+    discardPending(); // clears the pending selection
+    showArea(); // redraws the area
+    updateLabel(); // updates the name box
+    fitToShapes(); // zooms to the new area
+    }
+
+    document.getElementById('addAreaBtn').addEventListener('click', () => applyPending('add')); // "+ Add to area"
+    document.getElementById('removeAreaBtn').addEventListener('click', () => applyPending('remove')); // "- Remove from area"
+    document.getElementById('discardBtn').addEventListener('click', discardPending); // "Discard"
+    document.getElementById('clearAreaBtn').addEventListener('click', () => { // throws away the whole area
+    drawnArea = null; // no area
+    areaName = ''; // no name
+    discardPending(); // no pending selection
+    showArea(); // clears the green outline and resets the status text
+    });
+    document.getElementById('cancelBtn').addEventListener('click', () => { areaName = ''; discardPending(); }); // closing the form also forgets the name and the pending selection
+
+    let editingId = null; // the id of the video being edited (null = adding a new video)
+
+    function sourcesBadge(video) { // the sources tag plus a small "edit" link (every results list already calls this function)
+    const edit = ' <a href="#" class="editLink" data-edit-id="' + video.id + '" style="font-size: 12px;">edit</a>'; // the edit link, shown for every video
+    return sourcesTag(video) + edit; // the original tag, then the link
+    }
+
+    function fillDate(prefix, text) { // splits a date like "1939-09-01" into the year, month and day boxes ("fStart" or "fEnd")
+    const m = /^(-?\d+)(?:-(\d{1,2}))?(?:-(\d{1,2}))?$/.exec(String(text).trim()); // same pattern parseDate uses
+    document.getElementById(prefix).value = m ? parseInt(m[1]) : ''; // the year box
+    document.getElementById(prefix + 'Month').value = m && m[2] ? parseInt(m[2]) : ''; // the month box (empty if the date has no month)
+    document.getElementById(prefix + 'Day').value = m && m[3] ? parseInt(m[3]) : ''; // the day box (empty if the date has no day)
+    }
+
+    document.addEventListener('click', e => { // listens to clicks anywhere on the page
+    const link = e.target.closest('.editLink'); // is the click on an "edit" link?
+    if (!link) return; // no: ignore it
+    e.preventDefault(); // stops the link from jumping to "#"
+    startEdit(link.dataset.editId); // opens the form with that video
+    });
+
+    document.getElementById('cancelBtn').addEventListener('click', () => { // closing the form ends edit mode and empties the form
+    if (editingId === null) return; // not editing: nothing to do
+    editingId = null; // back to adding new videos
+    document.getElementById('editBanner').style.display = 'none'; // hides the banner
+    ['fUrl', 'fTitle', 'fCreator', 'fSources', 'fLabel', 'fStart', 'fStartMonth', 'fStartDay', 'fEnd', 'fEndMonth', 'fEndDay'].forEach(id => { document.getElementById(id).value = ''; }); // empties every box so the old video's data doesn't linger
+    autoLabel = ''; // forgets the automatic name
+    lastLookedUp = ''; // allows looking up the same link again later
+    document.getElementById('fOutput').style.display = 'none'; // hides the result
+    document.getElementById('copyBtn').style.display = 'none'; // and the Copy button
+    });
+
+    let noSourcesMode = 'normal'; // what to do with videos that have no sources link: 'normal', 'yellow' or 'hide'
+
+    function hasSources(video) { return !!video.sources_url; } // true if the video has a sources link (the "!!" turns the text or null into a real true/false)
+
+    function visibleVideos() { // the videos that should appear on the map and in the lists
+    const base = noSourcesMode === 'hide' ? allVideos.filter(hasSources) : allVideos; // in "hide" mode, videos without sources are left out
+    return searchTerms.length ? base.filter(matchesSearch) : base; // while searching, only the videos that match the search
+    }
+
+    function colorFor(video) { // the outline color of a video's shapes on the map
+    return (noSourcesMode === 'yellow' && !hasSources(video)) ? '#f0b400' : 'blue'; // golden yellow for videos without sources in "yellow" mode, blue for everything else
+    }
+
+    document.getElementById('sourcesMode').addEventListener('change', e => { // runs when the drop-down changes
+    noSourcesMode = e.target.value; // remembers the new choice
+    drawCoverages(selectedYear); // redraws the shapes with the new colors or visibility
+    showResults(); // refreshes the results list (it also clears any highlight)
+    });
+
+    let savedCoverages = []; // the places/times already saved for the video being added
+    const savedLayer = L.layerGroup().addTo(map); // container for the solid green outlines of the saved areas
+    const EDITOR_IDS = ['fLabel', 'fStart', 'fStartMonth', 'fStartDay', 'fEnd', 'fEndMonth', 'fEndDay']; // the boxes that make up the place/time editor
+
+    function editorHasContent() { // true if anything is filled in in the place/time editor (including the area)
+    return EDITOR_IDS.some(id => document.getElementById(id).value.trim() !== '') || drawnArea !== null; // any box with text, or an area on the map
+    }
+
+    function readEditorCoverage() { // checks the place/time editor and returns { coverage, errors } (coverage is null when something is wrong)
+    const label = document.getElementById('fLabel').value.trim(); // name of the place
+    const s = readDate('fStart'); // start date as text, plus any error
+    const e = readDate('fEnd'); // end date as text, plus any error
+    const errors = []; // collects the problems
+    if (!label) errors.push('Name of the place is required.'); // empty place name
+    if (s.error) errors.push('Start date: ' + s.error + '.'); // problem with the start date
+    if (e.error) errors.push('End date: ' + e.error + '.'); // problem with the end date
+    if (!s.error && !e.error && parseDate(s.text, false) > parseDate(e.text, true)) errors.push('The start date must not be later than the end date.'); // reversed range
+    if (!drawnArea) errors.push('Draw the area on the map.'); // no area yet
+    return { coverage: errors.length ? null : { label: label, start: s.text, end: e.text, area: drawnArea }, errors: errors }; // the finished coverage, or null plus the problems
+    }
+
+    function clearEditor() { // empties the place/time editor and the current area
+    EDITOR_IDS.forEach(id => { document.getElementById(id).value = ''; }); // empties every box
+    discardPending(); // forgets any pending selection
+    drawnArea = null; // no area
+    areaName = ''; // no name
+    autoLabel = ''; // forgets the automatic name
+    showArea(); // clears the green outline and resets the status text
+    }
+
+    function refreshSaved() { // redraws the saved list in the form and the saved outlines on the map
+    const list = document.getElementById('savedList'); // the list area in the form
+    list.textContent = ''; // empties it
+    savedLayer.clearLayers(); // removes the old outlines from the map
+    document.getElementById('savedHeader').style.display = savedCoverages.length ? 'block' : 'none'; // shows the title only when something is saved
+    savedCoverages.forEach((c, i) => { // for each saved place/time (i = its position in the list)
+        const row = document.createElement('div'); // a row
+        row.textContent = c.label + ': ' + c.start + ' to ' + c.end + ' '; // plain text, so nothing typed can run as code
+        const edit = document.createElement('a'); // the "edit" link
+        edit.href = '#'; // makes it look and act like a link
+        edit.textContent = 'edit'; // its label
+        edit.addEventListener('click', ev => { ev.preventDefault(); loadCoverage(i); }); // moves this place/time back into the editor
+        const dup = document.createElement('a'); // the "duplicate" link
+        dup.href = '#'; // makes it look and act like a link
+        dup.textContent = 'duplicate'; // its label
+        dup.addEventListener('click', ev => { ev.preventDefault(); duplicateCoverage(i); }); // puts a copy of this place/time into the editor
+        const del = document.createElement('button'); // the remove button
+        del.type = 'button'; // a plain button
+        del.textContent = '✕'; // a small cross
+        del.addEventListener('click', () => { savedCoverages.splice(i, 1); refreshSaved(); }); // removes item i from the list and redraws
+        row.append(edit, ' ', dup, ' ', del); // puts the links and the button in the row
+        list.appendChild(row); // adds the row to the list
+        L.geoJSON(c.area, { style: { color: 'green', weight: 2 }, interactive: false }).addTo(savedLayer); // draws the saved area as a solid green outline
+    });
+    }
+
+    function loadCoverage(i) { // moves a saved place/time back into the editor so it can be changed
+    if (editorHasContent()) { document.getElementById('formErrors').textContent = 'Save or clear the place/time you are editing first.'; return; } // the editor is busy
+    document.getElementById('formErrors').textContent = ''; // clears old messages
+    const c = savedCoverages.splice(i, 1)[0]; // takes it out of the list
+    document.getElementById('fLabel').value = c.label; // place name
+    fillDate('fStart', c.start); // start date boxes
+    fillDate('fEnd', c.end); // end date boxes
+    drawnArea = JSON.parse(JSON.stringify(c.area)); // its area (a copy, so the original is never touched)
+    areaName = c.label; // the area's name
+    autoLabel = c.label; // the name box holds this name
+    showArea(); // draws the area
+    refreshSaved(); // updates the list and the saved outlines
+    fitToShapes(); // zooms to it
+    }
+
+    document.getElementById('addCovBtn').addEventListener('click', () => { // saves the editor's place/time into the list
+    const result = readEditorCoverage(); // checks the editor
+    document.getElementById('formErrors').innerHTML = result.errors.join('<br>'); // shows the problems, if any (these messages are ours, so innerHTML is safe)
+    if (!result.coverage) return; // stops if something is wrong
+    savedCoverages.push(result.coverage); // adds it to the list
+    clearEditor(); // empties the editor for the next one
+    refreshSaved(); // shows the new item
+    });
+
+    document.getElementById('cancelBtn').addEventListener('click', () => { savedCoverages = []; refreshSaved(); }); // closing the form forgets the saved places/times
+
+    function fitToSaved() { // zooms the map to all the saved places/times
+    let bounds = null; // will grow to contain everything
+    savedCoverages.forEach(c => { // for each saved place/time
+        const b = L.geoJSON(c.area).getBounds(); // bounding box of its area (the temporary layer is never added to the map)
+        bounds = bounds ? bounds.extend(b) : b; // grows the overall box
+    });
+    if (bounds) map.fitBounds(bounds, { paddingTopLeft: [360, 30], paddingBottomRight: [360, 30] }); // zooms, leaving room for the form (left) and the results panel (right)
+    }
+
+    function startEdit(id) { // opens the form pre-filled with an existing video (new version: works for any number of places/times)
+    const video = allVideos.find(v => String(v.id) === String(id)); // finds the video by its id
+    if (!video) return; // not found
+    editingId = video.id; // remembers that we're editing, and which video
+    addPanel.style.display = 'block'; // shows the form
+    document.getElementById('fUrl').value = video.url; // link
+    document.getElementById('fTitle').value = video.title; // title
+    document.getElementById('fCreator').value = video.creator; // creator
+    document.getElementById('fSources').value = video.sources_url || ''; // sources link (empty if none)
+    lastLookedUp = video.url; // stops the auto-fill from looking this link up again
+    lastAuto = { title: '', creator: '' }; // forgets earlier automatic values
+    document.getElementById('urlStatus').textContent = ''; // clears the lookup message
+    document.getElementById('formErrors').textContent = ''; // clears old error messages
+    document.getElementById('fOutput').style.display = 'none'; // hides an old result
+    document.getElementById('copyBtn').style.display = 'none'; // and its Copy button
+    clearEditor(); // empties the place/time editor
+    savedCoverages = JSON.parse(JSON.stringify(video.coverages)); // copies ALL of the video's places/times into the list (a copy, so the loaded data is never touched)
+    refreshSaved(); // shows them in the list and on the map
+    if (savedCoverages.length === 1) loadCoverage(0); // a video with one place/time opens straight in the editor, as before
+    else fitToSaved(); // several: zooms to all of them (click "edit" next to one to change it)
+    document.getElementById('editBannerText').textContent = 'Editing video #' + video.id + ': ' + video.title; // says which video is being edited (plain text, so it's safe)
+    document.getElementById('editBanner').style.display = 'block'; // shows the banner
+    }
+
+    function activeCoverages(video) { // the coverages of a video to show at the selected date: if several overlap it, only the one that starts latest
+    if (noDate) return video.coverages; // no date selected: every place/time of the video is shown
+    const active = video.coverages.filter(c => timeGap(c).years === 0); // all coverages whose dates overlap the selected period
+    if (active.length <= 1) return active; // zero or one: nothing to choose
+    let best = active[0]; // starts with the first one
+    active.forEach(c => { if (parseDate(c.start, false) >= parseDate(best.start, false)) best = c; }); // keeps the one with the latest start date (on a tie, the later one in the list wins)
+    return [best]; // only the winner
+    }
+
+    let showOcean = true; // true = draw areas as they are; false = draw only their land part
+    let landPolys = null; // the world's land as a list of {box, coords}; null until land.json is loaded
+    const landCache = new WeakMap(); // remembers each coverage's land-only shape (a WeakMap keeps it outside the data, so it never ends up in the JSON you generate)
+    const oceanToggle = document.getElementById('oceanToggle'); // the checkbox
+    const oceanStatus = document.getElementById('oceanStatus'); // small message next to it
+
+    function shapeOf(c) { // the shape to draw and match for a coverage
+    const land = landCache.get(c); // its land-only shape, if one was computed (null or undefined otherwise)
+    return (!showOcean && land) ? land : c.area; // the land-only shape when the ocean is hidden and one exists; otherwise the full area (a video entirely over the ocean keeps its full area, so it never vanishes)
+    }
+
+    function refreshMap() { // redraws the map and the results with the current setting
+    drawCoverages(selectedYear); // redraws the coverage shapes
+    showResults(); // refreshes the results list (it also clears any highlight)
+    }
+
+    async function loadLand() { // downloads land.json once and prepares it for quick lookups ("async" lets us use "await" to wait for the file)
+    if (landPolys) return; // already loaded
+    const response = await fetch('land.json'); // asks for the file in the project folder
+    if (!response.ok) throw new Error('land.json not found'); // missing file: the caller shows a message
+    const data = await response.json(); // converts it into objects
+    const features = data.type === 'FeatureCollection' ? data.features : [data]; // a list of features (or a single one)
+    const list = []; // the polygons found
+    features.forEach(f => { // for each feature
+        const g = f.geometry || f; // its shape
+        const polys = g.type === 'MultiPolygon' ? g.coordinates : [g.coordinates]; // its polygons (a plain Polygon counts as one)
+        polys.forEach(coords => list.push({ box: turf.bbox(turf.polygon(coords)), coords: coords })); // stores each polygon with its bounding box [west, south, east, north]
+    });
+    landPolys = list; // keeps the finished list
+    }
+
+    function clipToLand(area) { // returns the part of an area that is over land (cut right at the coastline), or null if there is none or it fails
+    try { // shape math can fail on odd shapes
+        const box = turf.bbox(area); // bounding box of the area: [west, south, east, north]
+        const nearby = landPolys.filter(p => p.box[0] <= box[2] && p.box[2] >= box[0] && p.box[1] <= box[3] && p.box[3] >= box[1]); // keeps only land polygons whose box overlaps the area's box (the rest can't touch it)
+        if (nearby.length === 0) return null; // no land anywhere near: it's all ocean
+        const land = turf.intersect(turf.feature(area), turf.multiPolygon(nearby.map(p => p.coords))); // the part of the area that is over land
+        return land ? land.geometry : null; // its shape, or null if no land lies inside the area
+    } catch (err) { console.warn('Clipping failed', err); return null; } // on any failure, the full area will be used instead
+    }
+
+    async function prepareOcean() { // computes the land-only shape of every coverage once, keeping the page responsive
+    oceanStatus.textContent = 'Loading coastlines...'; // feedback
+    try { await loadLand(); } // loads land.json
+    catch (err) { // the file is missing or broken
+        console.error(err); // details for the F12 console
+        oceanStatus.textContent = 'land.json not found (put it next to videos.json)'; // tells the user what's wrong
+        oceanToggle.checked = true; // puts the box back to "show ocean"
+        return; // gives up
+    }
+    const todo = []; // coverages that still need their land-only shape
+    allVideos.forEach(v => v.coverages.forEach(c => { if (!landCache.has(c)) todo.push(c); })); // collects the ones not computed yet
+    for (let i = 0; i < todo.length; i++) { // one at a time
+        oceanStatus.textContent = 'Preparing ' + (i + 1) + ' of ' + todo.length + '...'; // progress message
+        await new Promise(resolve => setTimeout(resolve, 0)); // gives the browser a moment to update the screen
+        landCache.set(todo[i], clipToLand(todo[i].area)); // computes the land-only shape and remembers it (null = empty or failed)
+        if (oceanToggle.checked) { oceanStatus.textContent = ''; return; } // the user switched the ocean back on meanwhile: stop
+    }
+    oceanStatus.textContent = ''; // clears the message
+    }
+
+    oceanToggle.addEventListener('change', async () => { // runs when the checkbox is clicked
+    if (oceanToggle.checked) { showOcean = true; refreshMap(); return; } // switched back on: draw the full areas again
+    await prepareOcean(); // switched off: prepares the land-only shapes first (it shows progress)
+    if (!oceanToggle.checked) { showOcean = false; refreshMap(); } // if the box is still unchecked and nothing went wrong, switches to land-only drawing
+    });
+    
+    function formatEntry(entry) { // writes a video entry in the same compact layout as videos.json (about 7 lines)
+    const j = JSON.stringify; // short name: JSON.stringify writes a value as compact JSON text
+    const lines = ['  {']; // the first line (two spaces, so it lines up inside the list in videos.json)
+    lines.push('    "id": ' + j(entry.id) + ', "title": ' + j(entry.title) + ','); // id and title on one line
+    lines.push('    "url": ' + j(entry.url) + ', "creator": ' + j(entry.creator) + ', "sources_url": ' + j(entry.sources_url) + ','); // link, creator and sources on one line
+    lines.push('    "coverages": ['); // opens the list of places/times
+    entry.coverages.forEach((c, i) => { // one line per place/time, area included
+        lines.push('      {"label": ' + j(c.label) + ', "start": ' + j(c.start) + ', "end": ' + j(c.end) + ', "area": ' + j(c.area) + '}' + (i < entry.coverages.length - 1 ? ',' : '')); // a comma after every one except the last
+    });
+    lines.push('    ]'); // closes the list
+    lines.push('  }'); // closes the entry (no comma at the end: add one yourself if another entry follows)
+    return lines.join('\n'); // joins the lines with line breaks
+    }
+
+    function duplicateCoverage(i) { // copies a saved place/time into the editor (the original stays in the list), so you can change the copy and save it as a new one
+    if (editorHasContent()) { document.getElementById('formErrors').textContent = 'Save or clear the place/time you are editing first.'; return; } // the editor is busy
+    document.getElementById('formErrors').textContent = ''; // clears old messages
+    const c = savedCoverages[i]; // the saved place/time to copy (it is NOT removed from the list)
+    document.getElementById('fLabel').value = c.label; // place name
+    fillDate('fStart', c.start); // start date boxes
+    fillDate('fEnd', c.end); // end date boxes
+    drawnArea = JSON.parse(JSON.stringify(c.area)); // a copy of its area, so changing the copy never touches the original
+    areaName = c.label; // the area's name
+    autoLabel = c.label; // the name box holds this name
+    showArea(); // draws the copy as the current area
+    fitToShapes(); // zooms to it
+    }
+
+    function setNoDate() { // "all dates" mode: the year box is empty, so every video is shown whatever its dates
+    noDate = true; // remembers the mode
+    updateSelectedDate(); // the selected period now covers all of time
+    drawCoverages(selectedYear); // draws every place/time of every video
+    showResults(); // refreshes the results list
+    }
+
+    let searchTerms = []; // the words of the current search (empty = no search)
+    let yearBeforeSearch = null; // the year that was selected before the search started, to bring it back when the search is cleared
+    const searchBox = document.getElementById('searchBox'); // the search box
+    const searchList = document.getElementById('searchList'); // the list of matches under it
+    const searchInfo = document.getElementById('searchInfo'); // the small line that says how many videos match
+
+    function plain(text) { // lowercases text and removes accents, so "Rómulo" matches "romulo"
+    return String(text).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); // NFD splits "é" into "e" plus an accent mark; the replace deletes the accent marks
+    }
+
+    function matchesSearch(video) { // true if every word of the search appears in the video's title, creator or place names
+    if (searchTerms.length === 0) return true; // no search: everything matches
+    const haystack = plain(video.title + ' ' + video.creator + ' ' + video.coverages.map(c => c.label).join(' ')); // all the searchable text of the video, in one piece
+    return searchTerms.every(term => haystack.includes(term)); // every word must be somewhere in it
+    }
+
+    function rangeText(video) { // the overall dates of a video, like "800 – 1806"
+    let first = video.coverages[0]; // the place/time that starts earliest
+    let last = video.coverages[0]; // the place/time that ends latest
+    video.coverages.forEach(c => { // looks at each one
+        if (parseDate(c.start, false) < parseDate(first.start, false)) first = c; // an earlier start
+        if (parseDate(c.end, true) > parseDate(last.end, true)) last = c; // a later end
+    });
+    return first.start + ' – ' + last.end; // for example "800 – 1806"
+    }
+
+    function renderSearchList() { // lists the videos that match the search (and are active at the selected date, if one is selected)
+    searchList.textContent = ''; // empties the list
+    if (searchTerms.length === 0) { searchInfo.textContent = ''; return; } // no search: nothing to show
+    const found = visibleVideos().filter(v => activeCoverages(v).length > 0); // matching videos that have a place/time at the selected date (in "all dates" mode, all of them)
+    searchInfo.textContent = found.length + (found.length === 1 ? ' video' : ' videos') + (noDate ? '' : ' at this date'); // the count
+    found.forEach(video => { // one row per match
+        const row = document.createElement('div'); // the row
+        row.className = 'result'; // reuses the hover style of the other lists
+        row.dataset.index = allVideos.indexOf(video); // remembers the video's position in the list of all videos
+        const link = document.createElement('a'); // the clickable title
+        link.href = video.url; // where it goes
+        link.target = '_blank'; // opens in a new tab
+        link.textContent = video.title; // the title as plain text (safe)
+        const by = document.createTextNode(' by ' + video.creator + ' '); // the credit
+        const badge = document.createElement('span'); // holder for the sources tag and the edit link
+        badge.innerHTML = sourcesBadge(video); // reuses our green/amber tag
+        const info = document.createElement('small'); // the small line with places and dates
+        info.textContent = video.coverages.map(c => c.label).slice(0, 3).join(' · ') + (video.coverages.length > 3 ? ' …' : '') + '  (' + rangeText(video) + ')'; // the first three place names, then the overall dates
+        row.append(link, by, badge, document.createElement('br'), info); // puts all the pieces in the row
+        searchList.appendChild(row); // adds the row to the list
+    });
+    }
+
+    function showVideoOnMap(video) { // draws every area of one video in orange and zooms to fit them
+    highlightLayer.clearLayers(); // removes any earlier highlight
+    let bounds = null; // will grow to contain all of the video's areas
+    video.coverages.forEach(c => { // for each place and time of the video
+        const active = timeGap(c).years === 0; // is this area active at the selected date?
+        const shape = L.geoJSON(shapeOf(c), { style: { color: '#ff8c00', weight: 4, fillOpacity: 0.25, dashArray: active ? null : '8' }, interactive: false }).addTo(highlightLayer); // thick orange shape: solid if active at the selected date, dashed if it belongs to another time
+        bounds = bounds ? bounds.extend(shape.getBounds()) : shape.getBounds(); // grows the bounding box to include this shape
+    });
+    if (bounds) map.fitBounds(bounds, { paddingTopLeft: [60, 30], paddingBottomRight: [360, 30] }); // zooms and pans so everything is visible, leaving room for the zoom buttons (left) and the panel (right)
+    }
+
+    searchList.addEventListener('click', e => { // runs when something in the list is clicked
+    if (e.target.closest('a')) return; // clicks on links (the title, "Sources", "edit") do their own thing
+    const row = e.target.closest('.result'); // the row that was clicked (null if it was empty space)
+    if (!row) return; // nothing to do
+    const video = allVideos[Number(row.dataset.index)]; // the video this row stands for
+    if (video) showVideoOnMap(video); // draws its areas and zooms to them
+    });
+
+    searchBox.addEventListener('input', () => { // runs on every keystroke in the search box
+    const wasSearching = searchTerms.length > 0; // was a search active before this keystroke?
+    searchTerms = plain(searchBox.value).split(/[\s+]+/).filter(Boolean); // splits the text into words (spaces and "+" both separate words)
+    const isSearching = searchTerms.length > 0; // is a search active now?
+    if (!wasSearching && isSearching) { // the search just started: clear the date so all results are visible
+        yearBeforeSearch = noDate ? null : selectedYear; // remembers the year to bring it back later (null if there was no date)
+        yearInput.value = ''; // empties the year box
+        setNoDate(); // switches to "all dates" and redraws with the search applied
+    } else if (wasSearching && !isSearching) { // the search was cleared
+        if (noDate && yearBeforeSearch !== null) { yearInput.value = yearBeforeSearch; setYear(yearBeforeSearch); } // brings the old year back (unless you picked a date in the meantime)
+        else { drawCoverages(selectedYear); showResults(); } // otherwise just redraws without the search
+        yearBeforeSearch = null; // forgets it
+    } else { // the search text changed but a search was (or wasn't) active both times
+        drawCoverages(selectedYear); // redraws the map with the new words
+        showResults(); // refreshes the click results
+    }
+    });
+
+    updateSelectedDate(); // computes the selected period once at startup
+    showResults(); // shows the "Click the map" hint when the page loads
+    if (!new URLSearchParams(location.search).has('admin')) document.body.classList.add('public'); // public visitors don't see the authoring tools; add ?admin to the page address to see them
+  </script>
+</body>
+</html>
