@@ -23,8 +23,6 @@
   </style>
 </head>
 
-<script src="submissions.js"></script> <!-- visitor suggestions and your review panel -->
-
 <body>
   <div id="map"></div> <!-- empty box where Leaflet draws the map (found by its id, "map") -->
   <div id="panel"> <!-- the floating control box -->
@@ -1006,4 +1004,7 @@
     if (!new URLSearchParams(location.search).has('admin')) document.body.classList.add('public'); // public visitors don't see the authoring tools; add ?admin to the page address to see them
   </script>
 </body>
+
+<script src="submissions.js"></script> <!-- visitor suggestions and your review panel -->
+
 </html>

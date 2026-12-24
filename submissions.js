@@ -1,5 +1,5 @@
 // Visitor suggestions + your review panel. Load this AFTER the main script.
-const SUPABASE_URL = 'https://supabase.com/dashboard/project/wwjutgwbzwgjkdashxod'; // e.g. https://abcd.supabase.co
+const SUPABASE_URL = 'https://wwjutgwbzwgjkdashxod.supabase.co'; // your project's API address
 const SUPABASE_KEY = 'sb_publishable_QDEYGRFBq0dk9gDcNCirMQ_ajsM5bwl'; // starts with sb_publishable_ (never the secret key)
 (() => {
   const $ = id => document.getElementById(id); // shortcut to find an element
