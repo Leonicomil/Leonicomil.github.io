@@ -20,6 +20,9 @@
     #formErrors { color: #b00020; font-size: 13px; margin-bottom: 6px; } /* validation messages in red */
     .result { cursor: pointer; } /* the pointing-hand cursor on result rows hints that they're clickable */
     body.public #addBtn, body.public #addPanel, body.public .editLink { display: none !important; } /* on the public site, the add-video and edit tools are hidden (add ?admin to the page address to see them) */
+    #timeline { position: absolute; left: 10px; right: 10px; bottom: 24px; z-index: 1000; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; background: white; padding: 10px 14px; border-radius: 8px; box-shadow: 0 1px 5px rgba(0,0,0,0.4); } /* the bottom bar */
+    #timeline #yearSlider { flex: 1; width: auto; min-width: 160px; } /* the slider fills the free space */
+    #panel, #addPanel { max-height: calc(100vh - 160px); overflow-y: auto; } /* stops the panels from covering the bar */
   </style>
 </head>
 
@@ -58,8 +61,8 @@
   <div id="urlStatus" style="font-size: 12px; color: #555; margin: -4px 0 8px;"></div> <!-- a small message about the link lookup appears here -->
   Title * <input type="text" id="fTitle"> <!-- the video's title (required) -->
   Creator / channel * <input type="text" id="fCreator" placeholder="Credit the original author"> <!-- credit to the author (required) -->
-  Sources document link <span style="color:#856404;">(recommended)</span> <input type="url" id="fSources" placeholder="https://docs.google.com/..."> <!-- optional, but strongly encouraged -->
-  <div class="hint">Videos with sources get a green "Sources" tag. Without one, a "No sources" warning is shown next to the video.</div> <!-- the nudge to add sources -->
+  Sources <select id="fSourceType"><option value="none">No sources</option><option value="video">In the video</option><option value="link">External link</option></select> <!-- where the sources are -->
+  <input type="url" id="fSources" placeholder="https://docs.google.com/..."> <!-- only shown for "External link" -->
   <hr>
   <strong>Place and time covered</strong><br>
   Name of the place * <input type="text" id="fLabel" placeholder="e.g. Central Europe"> <!-- short name for the area -->
@@ -189,6 +192,7 @@
     }
 
     function sourcesTag(video) { // returns a small colored tag showing whether a video has a sources document
+        if (video.sources_url && video.sources_url === video.url) return ' <a href="' + video.url + '" target="_blank" style="background:#d4edda;color:#155724;padding:1px 6px;border-radius:8px;font-size:12px;text-decoration:none;">Sources in video or description</a>'; // the sources link is the video itself
         if (video.sources_url) { // the video has a sources link
             return ' <a href="' + video.sources_url + '" target="_blank" style="background:#d4edda;color:#155724;padding:1px 6px;border-radius:8px;font-size:12px;text-decoration:none;">Sources</a>'; // green tag that opens the document in a new tab
         }
@@ -998,6 +1002,46 @@
         showResults(); // refreshes the click results
     }
     });
+
+    const sourceType = document.getElementById('fSourceType'); // the new drop-down
+    const sourceBox = document.getElementById('fSources'); // the link field
+    function showSourceBox() { sourceBox.style.display = sourceType.value === 'link' ? 'block' : 'none'; } // the field appears only for "External link"
+    function syncSourceType() { const v = sourceBox.value.trim(); sourceType.value = !v ? 'none' : v === document.getElementById('fUrl').value.trim() ? 'video' : 'link'; showSourceBox(); } // sets the drop-down to match a video you're editing
+    sourceType.addEventListener('change', () => { if (sourceType.value !== 'link' || sourceBox.value === document.getElementById('fUrl').value.trim()) sourceBox.value = ''; showSourceBox(); }); // clears leftovers when you change the choice
+    document.getElementById('generateBtn').addEventListener('click', () => { if (sourceType.value === 'video') sourceBox.value = document.getElementById('fUrl').value.trim(); if (sourceType.value === 'none') sourceBox.value = ''; }, true); // fills the field just before the entry is built
+    document.addEventListener('click', e => { if (e.target.closest('.editLink, #cancelBtn, #addBtn, #reviewPanel')) syncSourceType(); }); // re-syncs when the form is opened or closed
+    syncSourceType(); // sets the starting state
+
+    function putSourcedFirst(list) { const rows = [...list.querySelectorAll(':scope > .result')]; const missing = rows.filter(r => [...r.querySelectorAll('span')].some(s => s.textContent === 'No sources')); if (!missing.length) return; if (missing.length < rows.length) list.append(document.createElement('hr')); list.append(...missing); } // moves unsourced videos to the bottom, under a line
+    ['results', 'searchList'].forEach(id => { const list = document.getElementById(id); const watcher = new MutationObserver(() => { watcher.disconnect(); putSourcedFirst(list); watcher.observe(list, { childList: true }); }); watcher.observe(list, { childList: true }); }); // re-orders a list each time it's redrawn
+
+    document.getElementById('drawBtn').insertAdjacentHTML('beforebegin', 'or load a GeoJSON file: <input type="file" id="fGeo" accept=".geojson,.json"><br>'); // adds the file button above "Draw area on map"
+    document.getElementById('fGeo').addEventListener('change', async e => { // runs when a file is chosen
+    const file = e.target.files[0]; if (!file) return; // nothing chosen
+    const errorBox = document.getElementById('formErrors'); errorBox.textContent = ''; // clears old messages
+    try { // bad files are caught below
+        const shapes = []; let name = ''; // the areas found, and a name for them
+        const collect = g => { if (!g) return; if (g.type === 'FeatureCollection') g.features.forEach(collect); else if (g.type === 'Feature') { name = name || (g.properties && (g.properties.name || g.properties.NAME)) || ''; collect(g.geometry); } else if (g.type === 'GeometryCollection') g.geometries.forEach(collect); else if (g.type === 'Polygon' || g.type === 'MultiPolygon') shapes.push(g); }; // digs out every polygon; points and lines are skipped
+        collect(JSON.parse(await file.text())); // reads the file
+        if (!shapes.length) throw new Error('no polygons in the file'); // nothing usable
+        let area = shapes.reduce((a, b) => turf.union(turf.feature(a), turf.feature(b)).geometry); // merges all shapes into one
+        const [w, s, x, n] = turf.bbox(area); if (w < -180 || x > 180 || s < -90 || n > 90) throw new Error('coordinates must be longitude/latitude (WGS 84)'); // rejects other map projections
+        if (JSON.stringify(area).length > 200000) area = turf.simplify(area, { tolerance: 0.01 }); // thins very detailed borders (about 1 km)
+        area = turf.truncate(area, { precision: 3 }); // shortens the numbers
+        drawing = false; map.getContainer().style.cursor = ''; // leaves drawing mode
+        offerSelection(area, name || file.name.replace(/\.(geo)?json$/i, ''), true); // same Add / Remove flow as a place search
+    } catch (err) { errorBox.textContent = 'Could not use that file: ' + err.message; } // explains the problem
+    e.target.value = ''; // lets you pick the same file again
+    });
+
+    const timeline = document.createElement('div'); timeline.id = 'timeline'; // the new bar
+    document.body.appendChild(timeline); // adds it to the page
+    document.getElementById('yearSlider').previousElementSibling.remove(); // removes the old line break above the slider
+    [...document.getElementById('panel').childNodes].forEach(n => { if (n.nodeType === 3 && /^\s*(Year|Month|Day):\s*$/.test(n.textContent)) n.remove(); }); // removes the old "Year:", "Month:" and "Day:" text
+    const allBtn = document.createElement('button'); allBtn.textContent = 'All dates'; // the new button
+    allBtn.addEventListener('click', () => { document.getElementById('yearInput').value = document.getElementById('monthInput').value = document.getElementById('dayInput').value = ''; setNoDate(); }); // empties the date boxes and shows everything
+    const field = (text, id) => { const label = document.createElement('label'); label.append(text + ' ', document.getElementById(id)); return label; }; // pairs a name with an existing box
+    timeline.append(allBtn, document.getElementById('yearSlider'), field('Year', 'yearInput'), field('Month', 'monthInput'), field('Day', 'dayInput')); // moves everything into the bar
 
     updateSelectedDate(); // computes the selected period once at startup
     showResults(); // shows the "Click the map" hint when the page loads
