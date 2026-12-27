@@ -746,7 +746,7 @@
         dup.addEventListener('click', ev => { ev.preventDefault(); duplicateCoverage(i); }); // puts a copy of this place/time into the editor
         const del = document.createElement('button'); // the remove button
         del.type = 'button'; // a plain button
-        del.textContent = '✕'; // a small cross
+        del.textContent = 'Cancel selection'; // a small cross
         del.addEventListener('click', () => { savedCoverages.splice(i, 1); refreshSaved(); }); // removes item i from the list and redraws
         row.append(edit, ' ', dup, ' ', del); // puts the links and the button in the row
         list.appendChild(row); // adds the row to the list
@@ -1063,6 +1063,106 @@
     function showList(which) { byId('searchList').style.display = byId('searchInfo').style.display = which === 'search' ? 'block' : 'none'; byId('results').style.display = which === 'map' ? 'block' : 'none'; } // shows one list at a time
     map.on('click', () => { if (!drawing) showList('map'); }); // a map click shows the videos at that spot
     byId('searchBox').addEventListener('input', () => showList(byId('searchBox').value.trim() ? 'search' : 'map')); // typing shows the search results
+
+    const form = document.getElementById('addPanel'); // the add-video form
+    const pages = [1, 2, 3].map(() => document.createElement('div')); // one box per step
+    const errorsBox = document.getElementById('formErrors'); // where error messages show
+    let part = 0; // which step we're filling (0 = the title and banner at the top)
+    [...form.childNodes].forEach(node => { // goes through the form from top to bottom
+    if (node.id === 'editBanner') { part = 1; return; } // step 1 starts after the banner
+    if (part === 0) return; // leaves the top of the form where it is
+    if (node.nodeName === 'HR') { part = 2; node.remove(); return; } // step 2 starts at the divider line
+    if (node === errorsBox) return; // errors stay visible on every step
+    if (node.id === 'generateBtn') part = 3; // step 3 starts at the generate button
+    if (node.id !== 'cancelBtn') pages[part - 1].appendChild(node); // moves the piece into its step
+    });
+    const stepTitle = document.createElement('div'); stepTitle.style.cssText = 'font-weight:bold;margin:6px 0;'; // "Step 1 of 3"
+    const summary = document.createElement('div'); summary.style.cssText = 'white-space:pre-wrap;margin-bottom:8px;'; // the review text
+    pages[2].prepend(summary); // puts the review text at the top of step 3
+    const backBtn = document.createElement('button'); backBtn.type = 'button'; backBtn.textContent = 'Back'; // previous step
+    const nextBtn = document.createElement('button'); nextBtn.type = 'button'; nextBtn.textContent = 'Next'; // next step
+    const footer = document.createElement('div'); footer.style.marginTop = '8px'; // the button row
+    footer.append(backBtn, ' ', nextBtn, ' ', document.getElementById('cancelBtn')); // Back, Next, Close
+    form.append(stepTitle, ...pages, errorsBox, footer); // puts the form back together
+    let step = 1; // the current step
+    function showStep(n) { // shows one step and hides the others
+    step = n; errorsBox.textContent = ''; // remembers the step and clears old errors
+    pages.forEach((page, i) => { page.style.display = i === n - 1 ? 'block' : 'none'; }); // only the current step is visible
+    stepTitle.textContent = 'Step ' + n + ' of 3: ' + ['Video', 'Places and dates', 'Review'][n - 1]; // the heading
+    backBtn.style.display = n > 1 ? 'inline' : 'none'; // no Back on the first step
+    nextBtn.style.display = n < 3 ? 'inline' : 'none'; // no Next on the last step
+    }
+    function missingInStep() { // lists what still needs filling in
+    const value = id => document.getElementById(id).value.trim(); // reads a box
+    if (step === 1) return isHttpUrl(value('fUrl')) && value('fTitle') && value('fCreator') ? [] : ['Add a video link, title and creator.']; // step 1 needs these three
+    if (editorHasContent() || !savedCoverages.length) return readEditorCoverage().errors; // step 2 needs a complete place
+    return []; // nothing missing
+    }
+    nextBtn.addEventListener('click', () => { // moves forward if the step is complete
+    const problems = missingInStep(); // checks the step
+    if (problems.length) { errorsBox.textContent = problems.join(' '); return; } // shows what's missing
+    if (step === 2) { // builds the review before step 3
+        const all = editorHasContent() ? [...savedCoverages, readEditorCoverage().coverage] : savedCoverages; // saved places plus the one being edited
+        summary.textContent = document.getElementById('fTitle').value + '\n' + all.map(c => c.label + ': ' + c.start + ' to ' + c.end).join('\n'); // title, then one line per place
+    }
+    showStep(step + 1); // goes on
+    });
+    backBtn.addEventListener('click', () => showStep(step - 1)); // goes back
+    document.addEventListener('click', e => { if (e.target.closest('.editLink, #addBtn, #cancelBtn, #reviewPanel button')) showStep(1); }); // opening or closing the form starts at step 1
+    showStep(1); // sets the starting step
+
+    let parts = []; // the shapes that make up the current area, in order
+    let builtArea = null; // the last area the chips produced
+    const chipBox = document.createElement('div'); // where the chips go
+    chipBox.style.margin = '6px 0'; // a little spacing
+    document.getElementById('pendingBox').before(chipBox); // places it where the orange box used to show
+    function syncParts() { // notices when other code changes the area (editing, saving, clearing)
+    if (drawnArea === builtArea) return; // nothing changed
+    parts = drawnArea ? [{ shape: drawnArea, name: areaName, add: true, fromPlace: false }] : []; // starts over with one chip, or none
+    builtArea = drawnArea; // remembers it
+    }
+    function buildArea() { // recalculates the area from the chips
+    let area = null; // starts empty
+    parts.forEach(p => { // applies each chip in order
+        if (p.add) area = area ? cleanGeometry(turf.union(turf.feature(area), turf.feature(p.shape)).geometry, false) : p.shape; // a + chip adds its shape
+        else if (area) { // a − chip cuts its shape out
+        const cutter = p.fromPlace ? turf.buffer(turf.feature(p.shape), 2, { units: 'kilometers' }) : turf.feature(p.shape); // widens searched borders by 2 km so no slivers remain
+        const cut = turf.difference(turf.feature(area), cutter); // subtracts it
+        area = cut ? cleanGeometry(cut.geometry, true) : null; // tidies what's left
+        }
+    });
+    const added = parts.filter(p => p.add && p.name).map(p => p.name).join(' + '); // names that were added
+    const removed = parts.filter(p => !p.add && p.name).map(p => p.name).join(', '); // names that were removed
+    drawnArea = builtArea = area; // saves the new area
+    areaName = added && removed ? added + ' (without ' + removed + ')' : added; // builds its name
+    }
+    function renderChips() { // draws the chips
+    syncParts(); // checks for outside changes
+    chipBox.textContent = ''; // clears the old chips
+    parts.forEach((p, i) => { // one chip per shape
+        const chip = document.createElement('span'); // the chip
+        chip.style.cssText = 'display:inline-block;margin:2px;padding:2px 4px;border-radius:12px;background:' + (p.add ? '#d4edda' : '#f8d7da'); // green for add, red for remove
+        const sign = document.createElement('button'); sign.type = 'button'; sign.textContent = p.add ? '+' : '−'; sign.title = 'Switch between add and remove'; // the +/− button
+        const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = 'Cancel selection'; remove.title = 'Drop this shape'; // the Cancel selection button
+        sign.addEventListener('click', () => changeParts(() => { parts[i] = { ...p, add: !p.add }; })); // flips the chip
+        remove.addEventListener('click', () => changeParts(() => { parts.splice(i, 1); })); // drops the chip
+        chip.append(sign, ' ' + (p.name || 'Shape ' + (i + 1)) + ' ', remove); // assembles it
+        chipBox.append(chip); // shows it
+    });
+    }
+    function changeParts(change) { // applies a change to the chips safely
+    const before = [...parts]; // backup
+    try { change(); buildArea(); document.getElementById('formErrors').textContent = ''; } // makes the change and rebuilds
+    catch (err) { console.error(err); parts = before; document.getElementById('formErrors').textContent = 'Could not combine those shapes.'; } // undoes it if the math fails
+    showArea(); updateLabel(); fitToShapes(); // redraws, renames and zooms
+    }
+    const drawArea = showArea; // keeps the old drawing function
+    showArea = function () { drawArea(); renderChips(); }; // now it also refreshes the chips
+    offerSelection = function (shape, name, fromPlace) { // new selections become chips
+    syncParts(); // checks for outside changes
+    changeParts(() => { parts.push({ shape, name: name || '', add: true, fromPlace: !!fromPlace }); }); // adds a + chip
+    };
+    document.getElementById('cancelBtn').addEventListener('click', renderChips); // closing the form clears the chips
 
     updateSelectedDate(); // computes the selected period once at startup
     showResults(); // shows the "Click the map" hint when the page loads
