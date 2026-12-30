@@ -1164,6 +1164,34 @@
     };
     document.getElementById('cancelBtn').addEventListener('click', renderChips); // closing the form clears the chips
 
+    document.title = 'REWIND'; // the name in the browser tab
+    const welcome = document.createElement('div'); // the dark background behind the card
+    welcome.style.cssText = 'display:none;position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,0.55);align-items:center;justify-content:center;padding:16px;'; // covers the whole screen
+    welcome.innerHTML = `
+    <div style="background:white;color:#222;max-width:400px;max-height:100%;overflow-y:auto;padding:22px 26px;border-radius:12px;line-height:1.45;"> <!-- the card -->
+        <h1 style="margin:0;font-size:24px;">Welcome to <b>Project REWIND</b>!</h1> <!-- title -->
+        <p style="margin-top:4px;"><i>By Leonicomil</i></p> <!-- your name -->
+        <p>This tool is simple:</p> <!-- intro -->
+        <ol> <!-- the three steps -->
+        <li>Pick a date on the timeline (or choose "All dates"!)</li> <!-- step 1 -->
+        <li>Click the map wherever you want</li> <!-- step 2 -->
+        <li>See the videos covering that spot!</li> <!-- step 3 -->
+        </ol>
+        <p>You can also search for videos on the search bar, of course.</p> <!-- search -->
+        <p>Missing a video? Suggest it using the convenient "Suggest a video" button</p> <!-- suggestions -->
+        <p>That's all! Have fun :)</p> <!-- goodbye -->
+        <button id="welcomeClose" type="button" style="padding:8px 16px;cursor:pointer;">Close</button> <!-- closes the card -->
+    </div>`; // the card's contents
+    document.body.appendChild(welcome); // adds it to the page
+    function showWelcome() { welcome.style.display = 'flex'; } // opens the card
+    function closeWelcome() { welcome.style.display = 'none'; try { localStorage.setItem('rewindSeen', 'yes'); } catch (e) {} } // closes it and remembers the visit
+    document.getElementById('welcomeClose').addEventListener('click', closeWelcome); // the button closes the card
+    const helpBtn = document.createElement('button'); helpBtn.type = 'button'; helpBtn.textContent = 'How to use REWIND'; helpBtn.style.marginTop = '8px'; // a button to see the hints again
+    helpBtn.addEventListener('click', showWelcome); // reopens the card
+    document.getElementById('settings').appendChild(helpBtn); // puts it in the ⚙ box
+    let seen = false; try { seen = localStorage.getItem('rewindSeen') === 'yes'; } catch (e) {} // has this browser seen it before?
+    if (!seen) showWelcome(); // shows it only the first time
+
     updateSelectedDate(); // computes the selected period once at startup
     showResults(); // shows the "Click the map" hint when the page loads
     if (!new URLSearchParams(location.search).has('admin')) document.body.classList.add('public'); // public visitors don't see the authoring tools; add ?admin to the page address to see them
